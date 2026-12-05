@@ -3,14 +3,18 @@ import { feature, mesh } from 'topojson-client';
 import { createScene } from './scene.js';
 import {
   MIN_DIST, MAX_LAT, clamp, wrapLon, homeDistance, pick, project,
-  degreesPerPixel, identify, formatCoords,
+  degreesPerPixel, identify, formatCoords, contains,
 } from './geo.js';
+import { describe, framing, fitDistance, outlines } from './country.js';
+import { createPanel } from './panel.js';
+import { getJSON as getCached } from './wiki.js';
 
 const NE = 'https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@v5.1.2/geojson/';
 const DATA = {
   world: 'https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json',
   places: NE + 'ne_10m_populated_places_simple.geojson',
   seas: NE + 'ne_10m_geography_marine_polys.geojson',
+  countries: 'https://cdn.jsdelivr.net/npm/world-countries@5.1.0/countries.json',
 };
 const START = { lat: 15, lon: 20 };
 
@@ -25,6 +29,9 @@ let selected = null;       // { lat, lon } of the marker
 let flight = null;         // active animation
 let frame = 0;
 let scene;
+const shift = { x: 0, y: 0 };   // how far the globe is moved aside for the panel
+let current = null;             // country shown in the panel: { feature, point, frame }
+let previousView = null;        // where "Back to globe" returns to
 
 function fail(message) {
   $('loader').hidden = false;
@@ -47,7 +54,7 @@ function requestRender() {
 function draw(now) {
   frame = 0;
   if (flight) stepFlight(now);
-  scene.render(view, home);
+  scene.render(view, home, shift, width, height);
   placeMarker();
   $('zoom-in').disabled = view.dist <= MIN_DIST + 0.001;
   $('zoom-out').disabled = view.dist >= maxDist() - 0.001;
@@ -61,7 +68,7 @@ function placeMarker() {
   if (!selected) { marker.hidden = true; return; }
   const p = project(selected.lat, selected.lon, width, height, view);
   marker.hidden = !p.visible;
-  marker.style.transform = `translate(${p.x}px, ${p.y}px)`;
+  marker.style.transform = `translate(${p.x - shift.x}px, ${p.y - shift.y}px)`;
 }
 
 // ---------- Camera movement ----------
@@ -73,6 +80,8 @@ function flyTo(target, duration = 1300) {
     dLat: clamp(target.lat, -MAX_LAT, MAX_LAT) - from.lat,
     dLon: wrapLon(target.lon - from.lon),   // always the short way round
     dDist: target.dist - from.dist,
+    shiftFrom: { ...shift },
+    shiftTo: panelShift(),
     start: performance.now(),
     duration,
   };
@@ -80,16 +89,19 @@ function flyTo(target, duration = 1300) {
 }
 
 function stepFlight(now) {
-  const { from, dLat, dLon, dDist, start, duration } = flight;
+  const { from, dLat, dLon, dDist, shiftFrom, shiftTo, start, duration } = flight;
   const t = duration ? clamp((now - start) / duration, 0, 1) : 1;
   const e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
   view.lat = from.lat + dLat * e;
   view.lon = wrapLon(from.lon + dLon * e);
   view.dist = from.dist + dDist * e;
+  shift.x = shiftFrom.x + (shiftTo.x - shiftFrom.x) * e;
+  shift.y = shiftFrom.y + (shiftTo.y - shiftFrom.y) * e;
   if (t === 1) flight = null;
 }
 
 function rotate(dx, dy) {
+  settleShift();
   const k = degreesPerPixel(view.dist, height);
   view.lon = wrapLon(view.lon - dx * k);
   view.lat = clamp(view.lat + dy * k, -MAX_LAT, MAX_LAT);
@@ -99,6 +111,7 @@ function rotate(dx, dy) {
 // Zoom on altitude (distance above the surface) so steps feel even near and far.
 function zoom(factor) {
   flight = null;
+  settleShift();
   view.dist = clamp(1 + (view.dist - 1) * factor, MIN_DIST, maxDist());
   requestRender();
 }
@@ -136,9 +149,18 @@ async function select(point) {
   const id = ++selection;
   selected = point;
   showLocation('Identifying…', formatCoords(point.lat, point.lon));
-  flyTo({ ...point, dist: Math.min(view.dist, Math.max(MIN_DIST, 1 + (home - 1) * 0.28)) });
-  await Promise.all([worldRequest, loadDetail()]);
+  await worldRequest;
   if (id !== selection) return;          // a newer click or a reset replaced this one
+  const country = data.countries?.find(f => contains(f.geometry, point.lat, point.lon));
+
+  if (country) {
+    await openCountry(country, point, id);
+  } else {
+    closePanel();
+    flyTo({ ...point, dist: Math.min(view.dist, Math.max(MIN_DIST, 1 + (home - 1) * 0.28)) });
+  }
+  await loadDetail();
+  if (id !== selection) return;
   const place = identify(point.lat, point.lon, data);
   showLocation(place.title, place.detail);
 }
@@ -154,8 +176,81 @@ function clearSelection() {
   selection++;
   selected = null;
   $('location').hidden = true;
+  closePanel();
   requestRender();
 }
+
+// ---------- Country panel ----------
+let countryList = null;
+const loadCountryList = () => getCached(DATA.countries)
+  .then(list => { countryList = list; })
+  .catch(console.warn);        // the panel still works, with fewer facts
+
+// Screen space the panel covers. Must match the layout in css/panel.css.
+function panelInsets() {
+  if (width <= 700 && height > width) return { right: 0, bottom: height * 0.62 };
+  const w = height <= 460 && width > height ? width * 0.55 : clamp(width * 0.36, 360, 480);
+  return { right: Math.min(w, width), bottom: 0 };
+}
+function panelShift() {
+  if (!current) return { x: 0, y: 0 };
+  const { right, bottom } = panelInsets();
+  return { x: right / 2, y: bottom / 2 };
+}
+function settleShift() { Object.assign(shift, panelShift()); }
+
+function frameCountry(duration) {
+  const { right, bottom } = panelInsets();
+  const { center, radius } = current.frame;
+  flyTo({ ...center, dist: fitDistance(radius, width - right, height - bottom, height, home) }, duration);
+}
+
+async function openCountry(feature, point, id) {
+  await loadCountryList();
+  if (id !== selection) return;
+  previousView ||= { ...view };
+  current = { feature, point, frame: framing(feature.geometry, point.lat, point.lon) };
+  document.body.classList.add('panel-open');
+  scene.setHighlight(outlines(feature.geometry));
+  panel.show({ ...describe(feature, countryList), ...current, all: countryList });
+  frameCountry();
+}
+
+function closePanel() {
+  if (!current) return;
+  current = null;
+  previousView = null;
+  document.body.classList.remove('panel-open');
+  scene.setHighlight(null);
+  panel.close();
+  flyTo({ ...view }, 450);        // glide back to the middle of the screen
+}
+
+const panel = createPanel({
+  back() {
+    const target = previousView;
+    clearSelection();
+    if (target) flyTo(target);
+    canvas.focus({ preventScroll: true });
+  },
+  place(place) {
+    if (!current) return;
+    selected = place ? { lat: place.lat, lon: place.lon } : current.point;
+    if (!place) return frameCountry();
+    flyTo({ lat: place.lat, lon: place.lon, dist: Math.max(MIN_DIST, Math.min(view.dist, 1.4)) });
+  },
+  country(cca3) {
+    const meta = countryList?.find(c => c.cca3 === cca3);
+    const feature = meta && data.countries?.find(f => String(f.id) === meta.ccn3 || f.properties.name === meta.name.common);
+    if (!feature) return toast('That country is too small to show on this map.');
+    const [lat, lon] = meta.latlng;
+    const point = { lat, lon };
+    selected = point;
+    const id = ++selection;
+    openCountry(feature, point, id);
+  },
+  places: () => loadDetail().then(() => data.places),
+});
 
 // ---------- Pointer input (mouse, pen, touch) ----------
 const pointers = new Map();
@@ -200,7 +295,7 @@ canvas.addEventListener('pointermove', e => {
 function release(e) {
   if (!pointers.delete(e.pointerId)) return;
   if (e.type === 'pointerup' && press && pointers.size === 0) {
-    const point = pick(e.clientX, e.clientY, width, height, view);
+    const point = pick(e.clientX + shift.x, e.clientY + shift.y, width, height, view);
     if (point) select(point);
   }
   if (pointers.size === 0) { press = null; canvas.classList.remove('dragging'); }
@@ -225,7 +320,7 @@ canvas.addEventListener('keydown', e => {
   else if (e.key === '+' || e.key === '=') zoom(0.8);
   else if (e.key === '-') zoom(1.25);
   else if (e.key === 'Enter') select({ lat: view.lat, lon: view.lon });
-  else if (e.key === 'Escape') clearSelection();
+  else if (e.key === 'Escape') { if (current) panel.back(); else clearSelection(); }
   else return;
   e.preventDefault();
 });
@@ -239,6 +334,10 @@ $('zoom-in').addEventListener('click', () => stepZoom(0.65));
 $('zoom-out').addEventListener('click', () => stepZoom(1 / 0.65));
 $('reset').addEventListener('click', () => { clearSelection(); flyTo({ ...START, dist: home }); });
 $('location-close').addEventListener('click', clearSelection);
+window.addEventListener('keydown', e => {
+  // Escape from inside the panel (the canvas has its own handler).
+  if (e.key === 'Escape' && current && e.target !== canvas && !$('lightbox').open) panel.back();
+});
 $('historical').addEventListener('click', () => toast('Historical Mode is coming soon.'));
 
 let toastTimer = 0;
@@ -258,6 +357,7 @@ function resize() {
   home = homeDistance(width, height);
   view.dist = clamp(1 + (home - 1) * zoomRatio, MIN_DIST, maxDist());
   flight = null;
+  settleShift();
   scene.resize(width, height);
   requestRender();
 }

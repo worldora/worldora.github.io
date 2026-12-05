@@ -1,4 +1,4 @@
-# WORLDORA: Stage 1
+# WORLDORA: Stages 1 and 2
 
 An interactive 3D Earth. Plain HTML, CSS and JavaScript. No build step, backend, API key or AI.
 
@@ -20,7 +20,21 @@ and open http://localhost:8000.
 | Identify a place | Click or tap | Enter (centre of view) |
 | Clear selection | x on the label | Escape |
 
+## Country panel (Stage 2)
+Click land to frame the country and open the panel. Sections load when first opened.
+City and landmark pages move the globe to that spot. "Back to globe" (or Escape) restores
+the earlier view. Clicking water shows the name and coordinates only.
+
+Content is fetched live in the visitor's browser, with no keys:
+- Wikipedia (text, CC BY-SA 4.0) and Wikimedia Commons (photos, licence shown per photo)
+- Wikidata (population, UNESCO World Heritage Sites)
+- `world-countries` dataset (capital, area, languages and so on; ODbL 1.0)
+
+Photos and some lists come from searches, so check them for relevance.
+
 ## Files
+- `js/country.js`: country framing and facts; `js/wiki.js`: data requests;
+  `js/panel.js` and `css/panel.css`: the panel
 - `index.html`, `css/style.css`: page and styling
 - `js/main.js`: input, camera movement, buttons, data loading
 - `js/scene.js`: Three.js globe, shaders, stars (texture links at the top)

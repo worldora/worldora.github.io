@@ -149,6 +149,7 @@ export function createScene(canvas, requestRender) {
   scene.add(makeStars(1600, 1.1, 0.65), makeStars(220, 2.2, 0.9));
 
   let borders = null;
+  let highlight = null;
 
   function load(url) {
     return new THREE.TextureLoader().loadAsync(url).then(texture => {
@@ -186,31 +187,23 @@ export function createScene(canvas, requestRender) {
 
     // lines: GeoJSON MultiLineString coordinates ([lon, lat] pairs).
     setBorders(lines) {
-      const points = [];
-      for (const line of lines) {
-        for (let i = 1; i < line.length; i++) {
-          const [lon1, lat1] = line[i - 1], [lon2, lat2] = line[i];
-          // Skip artificial edges where the map data is cut at the date line or pole.
-          if (Math.abs(lon1) > 179.9 && Math.abs(lon2) > 179.9) continue;
-          if (lat1 < -89.9 && lat2 < -89.9) continue;
-          if (Math.abs(lon2 - lon1) > 180) continue;
-          // Subdivide long edges so they follow the curve instead of cutting under it.
-          const parts = Math.max(1, Math.ceil(Math.max(Math.abs(lon2 - lon1), Math.abs(lat2 - lat1)) / 2));
-          for (let k = 0; k < parts; k++) {
-            for (const f of [k / parts, (k + 1) / parts]) {
-              const v = toVector(lat1 + (lat2 - lat1) * f, lon1 + (lon2 - lon1) * f);
-              points.push(v[0] * 1.0015, v[1] * 1.0015, v[2] * 1.0015);
-            }
-          }
-        }
-      }
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
-      borders = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
-        color: 0xdcebff, transparent: true, opacity: 0.25, depthWrite: false,
-      }));
-      borders.renderOrder = 2;
+      borders = makeLines(lines, 1.0015, 0xdcebff, 0.25);
       scene.add(borders);
+      requestRender();
+    },
+
+    // Outline of the selected country; pass null to remove it.
+    setHighlight(lines) {
+      if (highlight) {
+        scene.remove(highlight);
+        highlight.geometry.dispose();
+        highlight.material.dispose();
+        highlight = null;
+      }
+      if (lines) {
+        highlight = makeLines(lines, 1.002, 0x8fd0ff, 0.95);
+        scene.add(highlight);
+      }
       requestRender();
     },
 
@@ -221,7 +214,10 @@ export function createScene(canvas, requestRender) {
       camera.updateProjectionMatrix();
     },
 
-    render(view, home) {
+    // shift moves the globe left/up (in pixels) to make room for the side panel.
+    render(view, home, shift, width, height) {
+      if (shift.x || shift.y) camera.setViewOffset(width, height, shift.x, shift.y, width, height);
+      else camera.clearViewOffset();
       const p = toVector(view.lat, view.lon);
       camera.position.set(p[0] * view.dist, p[1] * view.dist, p[2] * view.dist);
       camera.lookAt(0, 0, 0);
@@ -248,4 +244,32 @@ function makeStars(count, size, opacity) {
   return new THREE.Points(geometry, new THREE.PointsMaterial({
     color: 0xdfe9ff, size, sizeAttenuation: false, transparent: true, opacity, depthWrite: false,
   }));
+}
+
+function makeLines(lines, radius, color, opacity) {
+  const points = [];
+  for (const line of lines) {
+    for (let i = 1; i < line.length; i++) {
+      const [lon1, lat1] = line[i - 1], [lon2, lat2] = line[i];
+      // Skip artificial edges where the map data is cut at the date line or pole.
+      if (Math.abs(lon1) > 179.9 && Math.abs(lon2) > 179.9) continue;
+      if (lat1 < -89.9 && lat2 < -89.9) continue;
+      if (Math.abs(lon2 - lon1) > 180) continue;
+      // Subdivide long edges so they follow the curve instead of cutting under it.
+      const parts = Math.max(1, Math.ceil(Math.max(Math.abs(lon2 - lon1), Math.abs(lat2 - lat1)) / 2));
+      for (let k = 0; k < parts; k++) {
+        for (const f of [k / parts, (k + 1) / parts]) {
+          const v = toVector(lat1 + (lat2 - lat1) * f, lon1 + (lon2 - lon1) * f);
+          points.push(v[0] * radius, v[1] * radius, v[2] * radius);
+        }
+      }
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+  const mesh = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
+    color, transparent: true, opacity, depthWrite: false,
+  }));
+  mesh.renderOrder = 2;
+  return mesh;
 }
