@@ -124,7 +124,17 @@
 .lightbox::backdrop { background: rgba(0, 0, 0, .85); }
 .lightbox img { display: block; max-width: 100%; max-height: 74vh; margin: 0 auto; border-radius: 8px; }
 .lightbox a { color: var(--accent); }
-.lightbox button { display: block; margin: 0 0 8px auto; }
+.lightbox #lightbox-close { display: block; margin: 0 0 8px auto; }
+.lightbox-nav { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+.lightbox figure img { min-height: 120px; }
+
+.jump { margin: 12px 0 4px; }
+.sections details { scroll-margin-top: 8px; }
+.search { width: 100%; margin-bottom: 8px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 255, 255, .05); color: var(--text); font: inherit; font-size: 16px; }
+.search:focus-visible { outline: 2px solid var(--accent); }
+.more { display: block; margin: 10px auto 0; }
+.more[hidden] { display: none; }
+button.card { color: var(--text); }
 
 /* Keep the globe controls clear of the panel. */
 .controls, .historical { transition: right .55s cubic-bezier(.22, .8, .2, 1), border-color .2s, background-color .2s; }

@@ -119,7 +119,7 @@ export function discoveries(country, all, frame, population) {
 }
 
 // Largest towns inside the country, capital first.
-export function citiesOf(country, feature, places, limit = 12) {
+export function citiesOf(country, feature, places) {
   const capitals = country.meta?.capital || [];
   return (places || [])
     .filter(f => {
@@ -134,6 +134,28 @@ export function citiesOf(country, feature, places, limit = 12) {
       lon: f.geometry.coordinates[0],
       lat: f.geometry.coordinates[1],
     }))
-    .sort((a, b) => (b.capital - a.capital) || (b.population - a.population))
-    .slice(0, limit);
+    .sort((a, b) => (b.capital - a.capital) || (b.population - a.population));
+}
+
+// Lower case without accents, so "sao" finds "São Paulo".
+export const fold = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+// Splits a plain-text Wikipedia article ("== Heading ==" lines) into its main sections.
+export function splitSections(text) {
+  const out = { lead: [] };
+  let key = 'lead';
+  for (const line of (text || '').split('\n').map(s => s.trim()).filter(Boolean)) {
+    const heading = /^(=+)\s*(.*?)\s*=+$/.exec(line);
+    if (!heading) out[key]?.push(line);
+    else if (heading[1].length === 2) {
+      key = heading[2].toLowerCase();
+      out[key] = [];
+    }
+  }
+  return out;
+}
+
+export function findSection(sections, pattern) {
+  const key = Object.keys(sections).find(k => pattern.test(k) && sections[k].length);
+  return key ? sections[key] : [];
 }

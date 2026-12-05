@@ -9,11 +9,15 @@ import { describe, framing, fitDistance, outlines } from './country.js';
 import { createPanel } from './panel.js';
 import { getJSON as getCached } from './wiki.js';
 
-const NE = 'https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@v5.1.2/geojson/';
+// Two hosts for the same Natural Earth files, so one failing does not remove cities.
+const NE = [
+  'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/',
+  'https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@v5.1.2/geojson/',
+];
 const DATA = {
   world: 'https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json',
-  places: NE + 'ne_10m_populated_places_simple.geojson',
-  seas: NE + 'ne_10m_geography_marine_polys.geojson',
+  places: NE.map(host => host + 'ne_10m_populated_places_simple.geojson'),
+  seas: NE.map(host => host + 'ne_10m_geography_marine_polys.geojson'),
   countries: 'https://cdn.jsdelivr.net/npm/world-countries@5.1.0/countries.json',
 };
 const START = { lat: 15, lon: 20 };
@@ -118,9 +122,9 @@ function zoom(factor) {
 
 // ---------- Selecting a place ----------
 const data = { countries: null, places: null, seas: null };
-let detailRequest = null;
+const pending = {};
 
-const getJSON = url => fetch(url).then(r => {
+const getJSON = url => fetch(url, { signal: AbortSignal.timeout?.(45000) }).then(r => {
   if (!r.ok) throw new Error(`${r.status} ${url}`);
   return r.json();
 });
@@ -135,14 +139,23 @@ const worldRequest = getJSON(DATA.world).then(topology => {
 });
 
 // Town and sea names are larger files, so they are fetched after the first view.
-function loadDetail() {
-  detailRequest ||= Promise.all(['places', 'seas'].map(key =>
-    getJSON(DATA[key]).then(json => { data[key] = json.features; }).catch(console.warn),
-  )).then(() => {
-    if (!data.places || !data.seas) detailRequest = null;   // allow a retry
-  });
-  return detailRequest;
+// Each loads on its own: the city list never waits for the sea names.
+function loadFile(key) {
+  pending[key] ||= (async () => {
+    for (const url of DATA[key]) {
+      try {
+        data[key] = (await getJSON(url)).features;
+        return data[key];
+      } catch (error) {
+        console.warn(error);
+      }
+    }
+    delete pending[key];          // allow a retry
+    return null;
+  })();
+  return pending[key];
 }
+const loadDetail = () => Promise.all([loadFile('places'), loadFile('seas')]);
 
 let selection = 0;
 async function select(point) {
@@ -249,7 +262,7 @@ const panel = createPanel({
     const id = ++selection;
     openCountry(feature, point, id);
   },
-  places: () => loadDetail().then(() => data.places),
+  places: () => loadFile('places'),
 });
 
 // ---------- Pointer input (mouse, pen, touch) ----------

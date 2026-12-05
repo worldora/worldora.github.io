@@ -64,6 +64,7 @@ function toArticle(p) {
     imagePage: p.pageimage ? `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(p.pageimage)}` : null,
     lat: p.coordinates?.[0]?.lat ?? null,
     lon: p.coordinates?.[0]?.lon ?? null,
+    qid: p.pageprops?.wikibase_item || null,
   };
 }
 const usable = p => !p.missing && p.extract && p.pageprops?.disambiguation === undefined;
@@ -89,7 +90,7 @@ export async function photos(query, limit = 16) {
   const json = await api(COMMONS, {
     generator: 'search', gsrsearch: `${query} filetype:bitmap`, gsrnamespace: '6', gsrlimit: String(limit),
     prop: 'imageinfo', iiprop: 'url|size|mime|extmetadata', iiurlwidth: '500',
-    iiextmetadatafilter: 'Artist|LicenseShortName',
+    iiextmetadatafilter: 'Artist|LicenseShortName|ImageDescription|Categories',
   });
   return (json.query?.pages || [])
     .sort((a, b) => a.index - b.index)
@@ -104,6 +105,7 @@ export async function photos(query, limit = 16) {
       page: i.descriptionurl,
       author: textOf(i.extmetadata?.Artist?.value) || 'Unknown author',
       license: textOf(i.extmetadata?.LicenseShortName?.value) || 'See file page',
+      about: `${p.title} ${textOf(i.extmetadata?.ImageDescription?.value)} ${i.extmetadata?.Categories?.value || ''}`,
     }));
 }
 
@@ -132,4 +134,78 @@ export async function heritage(cca3) {
     if (point) seen.set(row.title.value, { name: row.title.value, lon: Number(point[1]), lat: Number(point[2]) });
   }
   return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// Several searches merged in turn, without duplicates. `words` keeps results on topic.
+export async function photoSet(queries, words, max = 36) {
+  const results = await Promise.allSettled(queries.map(q => photos(q, 20)));
+  const lists = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+  if (!lists.length) throw results[0].reason;
+  const seen = new Map();
+  for (let i = 0; i < 20; i++) {
+    for (const list of lists) if (list[i] && !seen.has(list[i].page)) seen.set(list[i].page, list[i]);
+  }
+  const all = [...seen.values()];
+  const relevant = all.filter(p => words.some(w => p.about.toLowerCase().includes(w.toLowerCase())));
+  return (relevant.length ? relevant : all).slice(0, max);
+}
+
+// Whole article as plain text, for the Geography and History parts of a place page.
+export async function fullText(title) {
+  const json = await api(WIKI, { prop: 'extracts', explaintext: '1', titles: title, redirects: '1' });
+  return json.query?.pages?.[0]?.extract || '';
+}
+
+// Summaries and pictures for up to 20 titles in a single request.
+export async function summaries(titles) {
+  if (!titles.length) return [];
+  const json = await api(WIKI, { ...PAGE, titles: titles.slice(0, 20).join('|') });
+  return (json.query?.pages || []).filter(usable).map(toArticle);
+}
+
+const isQid = id => /^Q\d+$/.test(id || '');
+const point = value => {
+  const m = /Point\((\S+) (\S+)\)/.exec(value || '');
+  return m ? { lon: Number(m[1]), lat: Number(m[2]) } : { lon: null, lat: null };
+};
+
+const TYPES = {
+  // mountain, volcano, stratovolcano, waterfall, lake, national park, glacier, cave, canyon, desert, island
+  nature: ['Q8502', 'Q8072', 'Q169358', 'Q34038', 'Q23397', 'Q46169', 'Q35666', 'Q35509', 'Q150784', 'Q8514', 'Q23442'],
+  // castle, museum, art museum, monument, temple, cathedral, mosque, palace, archaeological site, tower, bridge, attraction
+  landmarks: ['Q23413', 'Q33506', 'Q207694', 'Q4989906', 'Q44539', 'Q2977', 'Q32815', 'Q16560', 'Q839954', 'Q12518', 'Q12280', 'Q570116'],
+};
+
+// Well-known places of one kind in a country, most widely covered first.
+export async function famous(qid, kind) {
+  if (!isQid(qid)) return [];
+  const found = await api('https://www.wikidata.org/w/api.php', {
+    list: 'search', srlimit: '50', srsort: 'incoming_links_desc', srprop: '',
+    srsearch: `haswbstatement:P17=${qid} haswbstatement:${TYPES[kind].map(t => `P31=${t}`).join('|')}`,
+  });
+  const ids = (found.query?.search || []).map(r => r.title).filter(isQid);
+  if (!ids.length) return [];
+  const rows = await sparql(`SELECT ?title ?coord ?links WHERE {
+    VALUES ?item { ${ids.map(id => `wd:${id}`).join(' ')} }
+    ?item wikibase:sitelinks ?links.
+    ?a schema:about ?item; schema:isPartOf <https://en.wikipedia.org/>; schema:name ?title.
+    OPTIONAL { ?item wdt:P625 ?coord. }
+  }`);
+  const seen = new Map();
+  for (const row of rows.sort((a, b) => Number(b.links.value) - Number(a.links.value))) {
+    if (!seen.has(row.title.value)) seen.set(row.title.value, { name: row.title.value, ...point(row.coord?.value) });
+  }
+  return [...seen.values()].slice(0, 18);
+}
+
+// Backup city list, used only if the Natural Earth file cannot be downloaded.
+export async function wikidataCities(qid) {
+  if (!isQid(qid)) return [];
+  const rows = await sparql(`SELECT ?title ?coord (MAX(?p) AS ?pop) WHERE {
+    VALUES ?class { wd:Q515 wd:Q1549591 wd:Q1637706 wd:Q5119 wd:Q3957 }
+    ?city wdt:P31 ?class; wdt:P17 wd:${qid}; wdt:P625 ?coord.
+    ?a schema:about ?city; schema:isPartOf <https://en.wikipedia.org/>; schema:name ?title.
+    OPTIONAL { ?city wdt:P1082 ?p. }
+  } GROUP BY ?title ?coord ORDER BY DESC(?pop) LIMIT 150`);
+  return rows.map(r => ({ name: r.title.value, region: '', capital: false, population: Number(r.pop?.value || 0), ...point(r.coord.value) }));
 }

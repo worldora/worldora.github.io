@@ -1,7 +1,10 @@
 // The glass side panel: country overview, expandable sections, city and landmark pages.
 import * as wiki from './wiki.js';
 import { formatCoords, distanceKm } from './geo.js';
-import { quickFacts, discoveries, citiesOf, wikiTitle, photoTerm, titleVariants, number } from './country.js';
+import {
+  quickFacts, discoveries, citiesOf, wikiTitle, photoTerm, titleVariants, number,
+  fold, splitSections, findSection,
+} from './country.js';
 
 const $ = id => document.getElementById(id);
 
@@ -55,26 +58,46 @@ const cards = (articles) => articles.map(a => el('a', { className: 'card', href:
 
 const credit = p => el('figcaption', {}, `${p.title} · ${p.author} · ${p.license} · `, link(p.page, 'source'));
 
+// Thumbnails, 12 at a time.
 function gallery(list) {
-  return list.length && el('div', { className: 'gallery' }, ...list.map(photo =>
-    el('button', { type: 'button', ariaLabel: `View photo: ${photo.title}`, onclick: () => openPhoto(photo) },
-      picture(photo.thumb, photo.title, ''))));
+  if (!list.length) return null;
+  const grid = el('div', { className: 'gallery' });
+  const more = el('button', { type: 'button', className: 'chip more', textContent: 'Show more photos' });
+  const add = () => {
+    const from = grid.childElementCount;
+    grid.append(...list.slice(from, from + 12).map((photo, i) =>
+      el('button', { type: 'button', ariaLabel: `View photo: ${photo.title}`, onclick: () => openPhoto(list, from + i) },
+        picture(photo.thumb, photo.title, ''))));
+    more.hidden = grid.childElementCount >= list.length;
+  };
+  more.onclick = add;
+  add();
+  return [el('p', { className: 'muted', textContent: `${list.length} photo${list.length === 1 ? '' : 's'} from Wikimedia Commons. Tap one to enlarge and see its credit.` }), grid, more];
 }
 
-function openPhoto(photo) {
-  const box = $('lightbox');
-  box.querySelector('figure').replaceChildren(el('img', { src: photo.large, alt: photo.title }), credit(photo));
-  box.querySelector('img').onerror = e => { e.target.onerror = null; e.target.src = photo.thumb; };
-  box.showModal();
+let viewing = { list: [], index: 0 };
+function showPhoto(index) {
+  const { list } = viewing;
+  viewing.index = (index + list.length) % list.length;
+  const photo = list[viewing.index];
+  const img = el('img', { src: photo.large, alt: photo.title });
+  img.onerror = () => { img.onerror = null; img.src = photo.thumb; };
+  $('lightbox').querySelector('figure').replaceChildren(img, credit(photo));
+  $('lightbox-count').textContent = `${viewing.index + 1} / ${list.length}`;
+}
+function openPhoto(list, index) {
+  viewing = { list, index };
+  showPhoto(index);
+  $('lightbox').showModal();
 }
 
-function accordion(title, build) {
+function accordion(title, build, open = false) {
   const body = el('div', { className: 'body' });
   const details = el('details', {}, el('summary', { textContent: title }), body);
   let built = false;
-  details.addEventListener('toggle', () => {
-    if (details.open && !built) { built = true; build(body); }
-  });
+  const start = () => { if (!built) { built = true; build(body); } };
+  details.addEventListener('toggle', () => { if (details.open) start(); });
+  if (open) { details.open = true; start(); }
   return details;
 }
 
@@ -93,6 +116,12 @@ export function createPanel(actions) {
   let savedScroll = 0;
 
   $('lightbox-close').onclick = () => $('lightbox').close();
+  $('lightbox-prev').onclick = () => showPhoto(viewing.index - 1);
+  $('lightbox-next').onclick = () => showPhoto(viewing.index + 1);
+  $('lightbox').addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft') showPhoto(viewing.index - 1);
+    if (e.key === 'ArrowRight') showPhoto(viewing.index + 1);
+  });
   $('lightbox').addEventListener('click', e => { if (e.target === $('lightbox')) $('lightbox').close(); });
   $('panel-back').onclick = back;
   $('panel-expand').onclick = () => {
@@ -148,10 +177,59 @@ export function createPanel(actions) {
       el('p', { textContent: meta?.name.official && meta.name.official !== info.name ? meta.name.official : '' })));
 
     fill(intro, () => wiki.article([title]), a => prose(a, 2));
+    const countryId = async () => (await wiki.article([title]))?.qid;
+
+    // The three things people explore most are open from the start.
+    const gallerySection = accordion('Photo gallery', body => body.append(part(
+      () => {
+        const term = photoTerm(info);
+        return wiki.photoSet([
+          `${term} incategory:"Featured pictures on Wikimedia Commons"`,
+          `${term} landscape incategory:"Quality images"`,
+          `${term} city incategory:"Quality images"`,
+          `${term} landscape`,
+          `${term} architecture`,
+        ], [info.name, meta?.demonyms?.eng?.m].filter(Boolean));
+      }, gallery)), true);
+    const citySection = accordion('Major cities', body => body.append(part(
+      async () => {
+        const places = await actions.places();
+        const local = places ? citiesOf(info, feature, places) : [];
+        if (local.length) return { list: local };
+        const backup = await wiki.wikidataCities(await countryId());
+        if (!backup.length && !places) throw new Error('City list unavailable');
+        return { list: backup };
+      }, cityList)), true);
+    const wonderSection = accordion('Landmarks & natural wonders', body => {
+      body.append(el('p', { className: 'muted', textContent: 'Ordered by how many Wikipedia languages cover each place.' }));
+      for (const [heading, kind, query] of [
+        ['Natural wonders', 'nature', 'national park mountain waterfall'],
+        ['Famous landmarks', 'landmarks', 'landmark monument'],
+      ]) {
+        body.append(el('h4', { textContent: heading }), part(async () => {
+          let sites = await countryId().then(id => wiki.famous(id, kind)).catch(error => { console.warn(error); return []; });
+          if (!sites.length) {
+            sites = (await mentioning(`${query} ${title}`, info)).map(a => ({ name: a.title, lat: a.lat, lon: a.lon }));
+          }
+          return placeCards(sites);
+        }, nodes => nodes));
+      }
+      body.append(el('h4', { textContent: 'World Heritage Sites' }), part(
+        async () => (await wiki.heritage(info.cca3)),
+        sites => sites.length && el('div', { className: 'list' }, ...sites.map(s => row(s.name, '', () => openPlace(s, 'landmark'))))));
+    }, true);
+
+    const jump = el('nav', { className: 'chips jump', ariaLabel: 'Jump to' },
+      ...[['Photos', gallerySection], ['Cities', citySection], ['Landmarks', wonderSection]].map(([label, target]) =>
+        el('button', { type: 'button', className: 'chip', textContent: label, onclick: () => {
+          target.open = true;
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } })));
 
     const neighbours = (meta?.borders || []).map(code => all.find(c => c.cca3 === code)).filter(Boolean);
 
     const sections = el('div', { className: 'sections' },
+      gallerySection, citySection, wonderSection,
       accordion('Geography', body => {
         if (neighbours.length) {
           body.append(el('h4', { textContent: 'Neighbours' }), el('div', { className: 'chips' }, ...neighbours.map(n =>
@@ -173,35 +251,12 @@ export function createPanel(actions) {
         part(() => mentioning(`archaeological site discovered ${title}`, info), cards),
         el('h4', { textContent: 'Mysteries' }),
         part(() => mentioning(`unsolved mystery ${title}`, info), cards))),
-      accordion('Cities & Landmarks', body => {
-        body.append(el('h4', { textContent: 'Cities' }), part(
-          async () => {
-            const places = await actions.places();
-            if (!places) throw new Error('City list unavailable');
-            return citiesOf(info, feature, places);
-          },
-          cities => cities.length && el('div', { className: 'list' }, ...cities.map(c => row(
-            c.name, [c.capital ? 'Capital' : '', c.region].filter(Boolean).join(' · '), () => openPlace(c, 'city'))))));
-        body.append(el('h4', { textContent: 'Landmarks' }), part(
-          async () => {
-            const sites = await wiki.heritage(info.cca3).catch(error => { console.warn(error); return []; });
-            if (sites.length) return { note: 'UNESCO World Heritage Sites listed on Wikidata', sites };
-            const found = await mentioning(`landmark monument ${title}`, info);
-            return { note: 'Found by Wikipedia search', sites: found.map(a => ({ name: a.title, lat: a.lat, lon: a.lon })) };
-          },
-          ({ note, sites }) => sites.length && [
-            el('p', { className: 'muted', textContent: note }),
-            el('div', { className: 'list' }, ...sites.map(s => row(s.name, '', () => openPlace(s, 'landmark')))),
-          ]));
-      }),
-      accordion('Photography', body => body.append(
-        el('p', { className: 'muted', textContent: 'From Wikimedia Commons. Tap a photo for its author and licence.' }),
-        part(() => wiki.photos(`${photoTerm(info)} landscape`, 24), gallery))),
     );
 
     countryView.replaceChildren(
       hero, heroCredit,
       el('p', { className: 'coords', textContent: `Selected point ${formatCoords(point.lat, point.lon)}` }),
+      jump,
       intro,
       facts.childElementCount || info.cca3 ? facts : '',
       el('h3', { textContent: 'Interesting facts' }), did,
@@ -230,34 +285,107 @@ export function createPanel(actions) {
     }).slice(0, 6);
   }
 
+  // Searchable city list; shows 15 at a time until you type.
+  function cityList({ list }) {
+    if (!list.length) return null;
+    let limit = 15;
+    const input = el('input', { type: 'search', className: 'search', placeholder: `Search ${list.length} cities and towns`, ariaLabel: 'Search cities' });
+    const results = el('div', { className: 'list' });
+    const note = el('p', { className: 'muted' });
+    const more = el('button', { type: 'button', className: 'chip more', textContent: 'Show more' });
+    const draw = () => {
+      const q = fold(input.value.trim());
+      const matches = q ? list.filter(c => fold(`${c.name} ${c.region}`).includes(q)) : list;
+      results.replaceChildren(...matches.slice(0, limit).map(c => row(c.name,
+        [c.capital ? 'Capital' : '', c.region, c.population > 0 ? `pop. ${number(c.population)}` : ''].filter(Boolean).join(' · '),
+        () => openPlace(c, 'city'))));
+      note.textContent = matches.length ? '' : 'No city matches that search.';
+      more.hidden = matches.length <= limit;
+    };
+    input.oninput = () => { limit = 15; draw(); };
+    input.onkeydown = e => {
+      // Escape clears the search without closing the whole panel.
+      if (e.key === 'Escape' && input.value) { e.stopPropagation(); e.preventDefault(); input.value = ''; draw(); }
+    };
+    more.onclick = () => { limit += 30; draw(); };
+    draw();
+    return [input, results, note, more];
+  }
+
+  // Picture cards that open a page inside the panel.
+  async function placeCards(sites) {
+    const shown = sites.slice(0, 18);
+    const info = await wiki.summaries(shown.map(s => s.name)).catch(() => []);
+    return shown.length && el('div', { className: 'list' }, ...shown.map(s => {
+      const a = info.find(x => x.title === s.name);
+      return el('button', { type: 'button', className: 'card', onclick: () => openPlace(s, 'landmark') },
+        a?.image && picture(a.image, '', 'thumb'),
+        el('span', {}, el('strong', { textContent: s.name }), el('small', { textContent: a?.text[0] || '' })));
+    }));
+  }
+
   // City names repeat around the world, so a result must be near the right spot.
   async function placeArticle(place, kind, info) {
     const near = a => a && a.lat !== null && distanceKm(place.lat, place.lon, a.lat, a.lon) < 120;
-    const exact = await wiki.article([place.name]);
-    if (kind === 'landmark') return exact;
-    if (near(exact)) return exact;
-    const found = await wiki.search(`${place.name} ${place.region} ${info.name}`, 8);
-    return found.find(near) || null;
+    if (kind === 'landmark') return wiki.article([place.name]);
+    for (const name of [place.name, place.region && `${place.name}, ${place.region}`, `${place.name}, ${info.name}`]) {
+      const found = name && await wiki.article([name]);
+      if (near(found)) return found;
+    }
+    return (await wiki.search(`${place.name} ${place.region} ${info.name}`, 8)).find(near) || null;
   }
+
+  const paragraphs = list => list.slice(0, 4).map(t => el('p', { textContent: t }));
 
   function openPlace(place, kind) {
     const info = country;
-    savedScroll = scroll.scrollTop;
-    const body = el('div', { className: 'place-body' });
-    const photoBox = el('div');
+    if (!info) return;
+    if (!countryView.hidden) savedScroll = scroll.scrollTop;
+    const about = el('div'), geography = el('div'), history = el('div'), photoBox = el('div');
     const located = Number.isFinite(place.lat) && Number.isFinite(place.lon);
+    const coords = el('p', { className: 'coords', textContent: [
+      kind === 'city' ? place.region : 'Landmark or natural site', info.name,
+      located ? formatCoords(place.lat, place.lon) : '',
+    ].filter(Boolean).join(' · ') });
     placeView.replaceChildren(
       el('h2', { textContent: place.name }),
-      el('p', { className: 'coords', textContent: [
-        kind === 'city' ? place.region : 'Landmark', info.name,
-        located ? formatCoords(place.lat, place.lon) : '',
-      ].filter(Boolean).join(' · ') }),
-      kind === 'city' && place.population > 0 && el('p', { className: 'muted', textContent: `Population about ${number(place.population)} (Natural Earth estimate, may cover the metro area)` }),
-      body,
+      coords,
+      kind === 'city' && place.population > 0 && el('p', { className: 'muted', textContent: `Population about ${number(place.population)} (dataset estimate, may cover the metro area)` }),
+      about,
       el('h3', { textContent: 'Photos' }), photoBox,
+      el('h3', { textContent: 'Geography' }), geography,
+      el('h3', { textContent: 'History' }), history,
+      el('button', { type: 'button', className: 'chip more', textContent: `← Back to ${info.name}`, onclick: back }),
     );
-    fill(body, () => placeArticle(place, kind, info), a => a && [figure(a), ...prose(a, 4)]);
-    fill(photoBox, () => wiki.photos(`${place.name} ${kind === 'city' ? info.name : ''}`, 12), gallery);
+
+    // One lookup shared by every part of the page.
+    const lookup = () => placeArticle(place, kind, info);
+    const sections = async () => {
+      const a = await lookup();
+      return { a, s: a ? splitSections(await wiki.fullText(a.title)) : {} };
+    };
+    const source = a => el('p', { className: 'source' }, link(a.url, `From “${a.title}” on Wikipedia`), ' · CC BY-SA 4.0');
+
+    fill(about, lookup, a => a && [figure(a), ...prose(a, 3)]);
+    fill(geography, sections, ({ a, s }) => {
+      const text = findSection(s, /geograph|location|setting|topograph|geology|landscape|climate/);
+      return text.length && [...paragraphs(text), source(a)];
+    });
+    fill(history, async () => {
+      const { a, s } = await sections();
+      const text = findSection(s, /histor|origin|background|construction/);
+      if (text.length) return { a, text };
+      const separate = a && await wiki.article([`History of ${a.title}`]);
+      return { a: separate, text: separate ? separate.text : [] };
+    }, ({ a, text }) => text.length && [...paragraphs(text), source(a)]);
+    fill(photoBox, async () => {
+      const a = await lookup().catch(() => null);
+      const name = (a?.title || place.name).split(',')[0];
+      return wiki.photoSet(
+        [`${name} ${info.name}`, kind === 'city' ? `${name} skyline` : `${name}`],
+        [name, place.name], 24);
+    }, gallery);
+
     countryView.hidden = true;
     placeView.hidden = false;
     $('panel-back').textContent = `← Back to ${info.name}`;

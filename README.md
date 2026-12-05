@@ -32,6 +32,12 @@ Content is fetched live in the visitor's browser, with no keys:
 
 Photos and some lists come from searches, so check them for relevance.
 
+## Photos, cities and places
+Photo gallery, Major cities (searchable) and Landmarks & natural wonders open by default.
+City and place pages show a description, photos, and Geography and History taken from the
+article's own sections where it has them. The city file is loaded from GitHub, with jsDelivr
+as backup and a Wikidata query if both fail.
+
 ## Files
 - `js/country.js`: country framing and facts; `js/wiki.js`: data requests;
   `js/panel.js` and `css/panel.css`: the panel
