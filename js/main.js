@@ -7,6 +7,7 @@ import {
 } from './geo.js';
 import { describe, framing, fitDistance, outlines } from './country.js';
 import { createPanel } from './panel.js';
+import { createGame } from './game.js';
 import { getJSON as getCached } from './wiki.js';
 
 // Two hosts for the same Natural Earth files, so one failing does not remove cities.
@@ -36,6 +37,8 @@ let scene;
 const shift = { x: 0, y: 0 };   // how far the globe is moved aside for the panel
 let current = null;             // country shown in the panel: { feature, point, frame }
 let previousView = null;        // where "Back to globe" returns to
+let game = null;                // the guessing game
+let answer = null;              // the real location, shown after a guess
 
 function fail(message) {
   $('loader').hidden = false;
@@ -68,11 +71,12 @@ function draw(now) {
 const maxDist = () => home * 1.5;
 
 function placeMarker() {
-  const marker = $('marker');
-  if (!selected) { marker.hidden = true; return; }
-  const p = project(selected.lat, selected.lon, width, height, view);
-  marker.hidden = !p.visible;
-  marker.style.transform = `translate(${p.x - shift.x}px, ${p.y - shift.y}px)`;
+  for (const [marker, point] of [[$('marker'), selected], [$('answer'), answer]]) {
+    if (!point) { marker.hidden = true; continue; }
+    const p = project(point.lat, point.lon, width, height, view);
+    marker.hidden = !p.visible;
+    marker.style.transform = `translate(${p.x - shift.x}px, ${p.y - shift.y}px)`;
+  }
 }
 
 // ---------- Camera movement ----------
@@ -159,6 +163,7 @@ const loadDetail = () => Promise.all([loadFile('places'), loadFile('seas')]);
 
 let selection = 0;
 async function select(point) {
+  if (game?.active) return game.press(point);
   const id = ++selection;
   selected = point;
   showLocation('Identifying…', formatCoords(point.lat, point.lon));
@@ -205,7 +210,17 @@ function panelInsets() {
   const w = height <= 460 && width > height ? width * 0.55 : clamp(width * 0.36, 360, 480);
   return { right: Math.min(w, width), bottom: 0 };
 }
+// Screen space the game card covers. Must match css/game.css.
+function gameInsets() {
+  if (width <= 700 && height > width) return { left: 0, bottom: height * 0.54 };
+  const w = height <= 460 && width > height ? width * 0.44 + 8 : 384;
+  return { left: w, bottom: 0 };
+}
 function panelShift() {
+  if (game?.active) {
+    const { left, bottom } = gameInsets();
+    return { x: -left / 2, y: bottom / 2 };
+  }
   if (!current) return { x: 0, y: 0 };
   const { right, bottom } = panelInsets();
   return { x: right / 2, y: bottom / 2 };
@@ -264,6 +279,41 @@ const panel = createPanel({
   },
   places: () => loadFile('places'),
 });
+
+// ---------- Guessing game ----------
+game = createGame({
+  mark(guess, real) {
+    selected = guess;
+    answer = real;
+    requestRender();
+  },
+  reveal(line, middle, degrees) {
+    scene.setHighlight([line]);
+    const { left, bottom } = gameInsets();
+    flyTo({ ...middle, dist: fitDistance(degrees / 2 + 2, width - left, height - bottom, height, home) });
+  },
+  clear() {
+    selected = null;
+    answer = null;
+    scene.setHighlight(null);
+    requestRender();
+  },
+  explore() {
+    game.stop();
+    this.clear();
+    document.body.classList.remove('game-on');
+    flyTo({ ...view, dist: Math.min(view.dist, home) }, 450);
+    canvas.focus({ preventScroll: true });
+  },
+});
+
+function startGame() {
+  clearSelection();               // closes any open country panel
+  document.body.classList.add('game-on');
+  game.start();
+  flyTo({ ...START, dist: height > width && width <= 700 ? home * 1.25 : home });
+}
+$('play').addEventListener('click', startGame);
 
 // ---------- Pointer input (mouse, pen, touch) ----------
 const pointers = new Map();
@@ -333,7 +383,7 @@ canvas.addEventListener('keydown', e => {
   else if (e.key === '+' || e.key === '=') zoom(0.8);
   else if (e.key === '-') zoom(1.25);
   else if (e.key === 'Enter') select({ lat: view.lat, lon: view.lon });
-  else if (e.key === 'Escape') { if (current) panel.back(); else clearSelection(); }
+  else if (e.key === 'Escape') { if (current) panel.back(); else if (!game.active) clearSelection(); }
   else return;
   e.preventDefault();
 });
@@ -345,7 +395,10 @@ const stepZoom = factor => flyTo({
 }, 350);
 $('zoom-in').addEventListener('click', () => stepZoom(0.65));
 $('zoom-out').addEventListener('click', () => stepZoom(1 / 0.65));
-$('reset').addEventListener('click', () => { clearSelection(); flyTo({ ...START, dist: home }); });
+$('reset').addEventListener('click', () => {
+  if (!game.active) clearSelection();     // during a game, keep the pins
+  flyTo({ ...START, dist: home });
+});
 $('location-close').addEventListener('click', clearSelection);
 window.addEventListener('keydown', e => {
   // Escape from inside the panel (the canvas has its own handler).
@@ -378,6 +431,7 @@ window.addEventListener('resize', resize);
 canvas.addEventListener('webglcontextlost', e => e.preventDefault());
 canvas.addEventListener('webglcontextrestored', requestRender);
 resize();
+startGame();
 
 scene.loadTextures()
   .then(() => {

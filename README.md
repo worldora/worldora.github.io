@@ -38,7 +38,15 @@ City and place pages show a description, photos, and Geography and History taken
 article's own sections where it has them. The city file is loaded from GitHub, with jsDelivr
 as backup and a Wikidata query if both fail.
 
+## Guessing game
+The site opens on "Where in the world?": five photos, press the globe to place a pin, lock it in,
+and see the real location, the distance and a score. "Explore" returns to free exploring.
+Places are listed at the top of `js/game.js`; add your own as article title, latitude,
+longitude and country. Photos are each article's main Wikimedia Commons image.
+The answers are in the code, so a determined player could look them up.
+
 ## Files
+- `js/game.js` and `css/game.css`: the guessing game
 - `js/country.js`: country framing and facts; `js/wiki.js`: data requests;
   `js/panel.js` and `css/panel.css`: the panel
 - `index.html`, `css/style.css`: page and styling

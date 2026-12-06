@@ -209,3 +209,19 @@ export async function wikidataCities(qid) {
   } GROUP BY ?title ?coord ORDER BY DESC(?pop) LIMIT 150`);
   return rows.map(r => ({ name: r.title.value, region: '', capital: false, population: Number(r.pop?.value || 0), ...point(r.coord.value) }));
 }
+
+// Author and licence for a Commons file page URL; null if the file is not a Commons photo.
+export async function fileInfo(pageUrl) {
+  const name = decodeURIComponent((pageUrl || '').split('/File:')[1] || '');
+  if (!/\.jpe?g$/i.test(name)) return null;      // skips maps, diagrams and montage graphics
+  const json = await api(COMMONS, {
+    titles: `File:${name}`, prop: 'imageinfo', iiprop: 'url|extmetadata',
+    iiextmetadatafilter: 'Artist|LicenseShortName',
+  });
+  const info = json.query?.pages?.[0]?.imageinfo?.[0];
+  return info ? {
+    author: textOf(info.extmetadata?.Artist?.value) || 'Unknown author',
+    license: textOf(info.extmetadata?.LicenseShortName?.value) || 'See file page',
+    page: info.descriptionurl,
+  } : null;
+}
